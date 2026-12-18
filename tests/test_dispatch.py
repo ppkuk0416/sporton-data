@@ -1,5 +1,6 @@
 from datetime import datetime,timedelta,timezone,date
 import json
+from pathlib import Path
 import pytest
 from sporton import dispatch
 from sporton.contracts import utcnow
@@ -83,3 +84,18 @@ def test_collection_deduplicates_dates_and_preserves_detail_failure(store,monkey
     assert len(rows)==1 and rows[0]['baseline_scores_away_home'] is None
     assert any('상세 수집 실패' in issue for issue in issues)
     assert rows[0]['schedule_crosschecked'] is False
+
+
+def test_telegram_off_publishes_without_sending(store,monkeypatch,tmp_path):
+    now=utcnow();row=dispatch.describe(event(now),{'lastFiveGames':[games('A',now),games('H',now)]},now);row['schedule_crosschecked']=True
+    monkeypatch.setenv('SPORTON_TELEGRAM','off')
+    monkeypatch.setattr(dispatch,'settings',lambda:None)
+    monkeypatch.setattr(dispatch,'collect',lambda *a:([row],[]))
+    monkeypatch.setattr(dispatch,'deliver',lambda *a:pytest.fail('Telegram is off'))
+    monkeypatch.setattr(dispatch,'api',lambda *a,**k:pytest.fail('no Telegram alert when off'))
+    result=dispatch.run(store)
+    assert result['status']=='sent'
+    assert dispatch.run(store)['status']=='already_sent'
+    report=Path(result['report'])
+    assert report.exists() and report.with_name(report.stem+'.summary.txt').exists()
+    dispatch.alert(store,'TEST')

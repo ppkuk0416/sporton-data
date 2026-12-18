@@ -1,4 +1,7 @@
 name: NBA daily Telegram
+# Delivery: the report is also published to the `reports` branch (nba/latest.json) so a chat
+# assistant can read it at a fixed time and, if today's file is missing, start this workflow
+# with mode=scheduled. Set repository variable SPORTON_TELEGRAM=off to stop Telegram sends.
 on:
   schedule:
     # GitHub delays scheduled runs by hours and silently drops some, worst on :00/:30.
@@ -21,7 +24,7 @@ on:
         options: [send, scheduled, preview]
         default: send
 permissions:
-  contents: read
+  contents: write   # publish finished reports to the `reports` branch
   actions: read
 concurrency:
   group: nba-daily-telegram
@@ -37,6 +40,7 @@ jobs:
       SPORTON_HOME: var/dispatch
       SPORTON_TELEGRAM_BOT_TOKEN: ${{ secrets.SPORTON_TELEGRAM_BOT_TOKEN }}
       SPORTON_TELEGRAM_CHAT_ID: ${{ secrets.SPORTON_TELEGRAM_CHAT_ID }}
+      SPORTON_TELEGRAM: ${{ vars.SPORTON_TELEGRAM || 'on' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -44,6 +48,7 @@ jobs:
           python-version: '3.12'
           cache: pip
       - name: Check required settings without exposing values
+        if: env.SPORTON_TELEGRAM != 'off'
         run: |
           test -n "$SPORTON_TELEGRAM_BOT_TOKEN" || { echo 'Missing SPORTON_TELEGRAM_BOT_TOKEN repository secret'; exit 1; }
           test -n "$SPORTON_TELEGRAM_CHAT_ID" || { echo 'Missing SPORTON_TELEGRAM_CHAT_ID repository secret'; exit 1; }
@@ -107,6 +112,27 @@ jobs:
               print(f'DB file {os.path.getsize(path)/1e6:.1f} MB')
               for t, n, b in sizes[:8]: print(f'{t:24} {n:7} rows {b/1e6:8.1f} MB')
           PY
+      - name: Publish finished reports to the reports branch
+        # Readable without credentials at a fixed URL; a late trigger republishes idempotently.
+        if: always() && steps.restore.outcome == 'success' && inputs.mode != 'preview'
+        run: |
+          set -euo pipefail
+          git config --global user.name 'github-actions[bot]'
+          git config --global user.email '41898283+github-actions[bot]@users.noreply.github.com'
+          if git ls-remote --exit-code --heads origin reports >/dev/null; then
+            git fetch --depth=1 origin reports
+            git worktree add --detach var/reports-branch FETCH_HEAD
+          else
+            git worktree add --detach var/reports-branch
+            git -C var/reports-branch checkout --orphan reports
+            git -C var/reports-branch rm -rqf .
+          fi
+          python tools/publish_reports.py var/dispatch/daily-reports var/reports-branch
+          cd var/reports-branch
+          git add nba
+          if git diff --cached --quiet; then echo 'No new report to publish'; exit 0; fi
+          git commit -qm "NBA report $(python -c 'import json;print(json.load(open("nba/latest.json"))["date_kst"])')"
+          git push origin HEAD:refs/heads/reports
       - name: Preserve raw evidence, original reports and delivery receipts
         # Never publish a partially restored DB: it would become the "latest" state.
         if: always() && steps.restore.outcome == 'success'

@@ -29,6 +29,21 @@ STOP=False
 MAX_WARM_WAIT=timedelta(hours=5,minutes=45)
 
 
+def telegram_enabled():
+    """SPORTON_TELEGRAM=off keeps the report pipeline but stops Telegram sends (repo variable)."""
+    return os.getenv('SPORTON_TELEGRAM','on').strip().lower() not in ('off','0','false','no')
+
+
+def publish_only(store,record):
+    """Telegram is off: the report is delivered by reading the published file (reports branch).
+
+    Reuses the per-day receipt key so retries and late triggers still stop at `already_sent`."""
+    key='telegram:sent:'+record['id']
+    if store.get('briefing_events',key):return {'status':'already_sent'}
+    store.append('briefing_events',key,{'action':'published_only','channel':'reports-branch','briefing_id':record['id'],'at':utcnow().isoformat()},idempotent=True)
+    return {'status':'sent'}
+
+
 class TooEarly(ValueError):
     """A (possibly delayed) trigger fired too long before the next 06:30 KST slot."""
 
@@ -309,6 +324,7 @@ def render(target,now,rows,issues,audit,run_state=None,origin=None,picks=None,di
 
 
 def alert(store,message):
+    if not telegram_enabled():return
     config=settings()
     if not config:return
     try:
@@ -329,7 +345,7 @@ def _run(store,target,now,dry_run,job_id,origin):
     if origin!='schedule':key+='-manual-'+os.getenv('GITHUB_RUN_ID','local')
     with lock():
         if not dry_run and store.get('briefing_events','telegram:sent:'+key):return {'status':'already_sent','date_kst':str(target)}
-        if not dry_run and not settings():raise ValueError('Telegram not configured')
+        if not dry_run and telegram_enabled() and not settings():raise ValueError('Telegram not configured')
         existing=store.get('briefings',key)
         if existing:
             content=existing['snapshot'];record={'id':key,'data_mode':'real','markdown':content['markdown']}
@@ -382,9 +398,12 @@ def _run(store,target,now,dry_run,job_id,origin):
         if content.get('report_format_version') in ('reader-v1','reader-v2'):
             record['html_document']=html_text
             record['telegram_caption']=telegram_summary(target,parse_time(content['as_of']),content['games'],content['top_picks'],content['audit'].get('top_pick_audit',{}))
+        # Short summary next to the full report: the reports-branch publish step and chat delivery read it.
+        summary=record.get('telegram_caption') or 'SPORTON NBA · '+str(target)
+        (directory/(str(target)+('-preview' if dry_run else '')+'.summary.txt')).write_text(summary)
         if dry_run:return {'status':'preview','report':str(path),'run_state':content['run_state']}
         if content['run_state']=='FAILED':raise ValueError('All pregame analyses lack minimum evidence; partial failure recorded, no normal report sent')
-        result=deliver(store,record)
+        result=deliver(store,record) if telegram_enabled() else publish_only(store,record)
         if result['status'] not in ('sent','already_sent'):raise ValueError('Telegram delivery incomplete: '+result['status'])
         job_event(store,job_id,content['run_state'],'delivery_completed',report_id=key)
         late=utcnow()>datetime.combine(target,time(6,30),KST)
