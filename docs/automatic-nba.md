@@ -141,3 +141,31 @@ Authorization: Bearer <이 저장소만 허용한 fine-grained PAT, Actions: Rea
 Accept: application/vnd.github+json
 {"ref":"main","inputs":{"mode":"scheduled"}}
 ```
+
+
+## 예약 지연 재점검과 채팅 전달 · 2026-12-18
+
+### 실제 발송 시각 (Actions 로그의 `status=sent` 기준, KST)
+
+11-25 09:10 · 11-26 08:49 · 11-28 08:46 · 11-29 07:16 · 11-30 07:18 · 12-01 15:11 ·
+12-02 22:19 · 12-03 06:31 · 12-04 06:31 · 12-05 07:46 · 12-06 07:31 · 12-07 07:31 ·
+12-08 13:40 · 12-09 10:29 · 12-11 16:51 · 12-13 15:08 · 12-14 14:57 · 12-15 21:16 ·
+12-16 06:31 · 12-17 07:49 · 12-18 06:31 (12-10·12-12는 `no_games`).
+
+8개 cron이 매일 한 묶음으로 4–20시간 늦게 도착한다. 06:30 전에 하나라도 도착한 날만
+runner 시계로 기다려 06:31에 보냈고, 나머지 날은 처음 도착한 시각에 보냈다. 코드나
+수집 실패가 아니라 GitHub 예약 트리거 자체의 지연이며, 저장소 안의 cron 조정으로는
+더 줄일 수 없다.
+
+### 수정
+
+- 완성된 보고서를 `reports` 브랜치에 공개 게시한다: `nba/<날짜>.md`(전체),
+  `nba/<날짜>.summary.txt`(Telegram 캡션과 같은 요약), `nba/latest.json`.
+  인증 없이 `https://raw.githubusercontent.com/ppkuk0416/sporton-data/reports/nba/latest.json`
+  으로 읽을 수 있다. 늦은 트리거는 같은 내용을 다시 게시해도 변경이 없으면 커밋하지 않는다.
+- 시각을 지키는 주체를 GitHub cron에서 외부(채팅 비서의 정시 예약)로 옮긴다. 정시에
+  `latest.json`의 `date_kst`가 오늘이 아니면 `mode=scheduled`로 이 워크플로를 실행하고
+  게시를 기다린다. 같은 날짜 영수증을 쓰므로 중복 전송은 없다.
+- 저장소 변수 `SPORTON_TELEGRAM=off`이면 Telegram 전송·실패 알림·비밀 확인을 건너뛰고
+  `published_only` 영수증만 남긴다. 기본값은 `on`이며 비밀(`SPORTON_TELEGRAM_BOT_TOKEN`,
+  `SPORTON_TELEGRAM_CHAT_ID`)은 그대로 둔다.
