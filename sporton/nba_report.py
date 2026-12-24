@@ -88,6 +88,8 @@ def _previous(top):
             a,h=p['expected_scores'];ap,hp=r['away_score'],r['home_score']
             lines.append(f"**예상과 달랐던 점:** {topic(p['away'])} 예상 {a:g}점보다 {abs(ap-a):g}점 "+('더 넣었고' if ap>=a else '덜 넣었고')+f", {topic(p['home'])} 예상 {h:g}점보다 {abs(hp-h):g}점 "+('더 넣었습니다.' if hp>=h else '덜 넣었습니다.'))
         else:lines.append('**실제 결과:** 최종 점수를 아직 확인하지 못해 판정을 기다리고 있습니다.')
+        if f and f.get('analysis_text'):
+            lines.append(('**왜 빗나갔나:** ' if e['status']=='L' else '**복기:** ')+f['analysis_text']+'.')
         if f:
             lines.append('**결과를 어떻게 볼까:** '+plain(f['judgement'])+'. '+plain(f['process_warning'])+'.')
             if f.get('facts'):lines.append('확인한 내용: '+' / '.join(plain(x) for x in f['facts']))
@@ -96,6 +98,37 @@ def _previous(top):
         if e['status']=='CONDITION_UNCONFIRMED':lines.append('경기 전 조건 충족 여부를 확인하지 못했으므로, 결과가 있어도 승패 집계에서 제외합니다.')
     if top.get('all_win'):lines+=['','추천한 '+str(len(previous))+'개가 모두 적중했습니다. 다만 적중만으로 분석 과정까지 정확했다고 보지는 않습니다.']
     return lines+['']
+
+
+def record_line(top):
+    t=top.get('track_record');r=t and t['all']
+    if not r or not r['wins']+r['losses']:return None
+    text=f"누적 {r['wins']}승 {r['losses']}패"+(f" {r['pushes']}무" if r['pushes'] else '')+f" · 승률 {pct(r['accuracy'])}"
+    if r['roi'] is not None:text+=f" (평균 배당 기준 손익분기 {pct(r['break_even'])}, 조회 배당 참고 수익률 {r['roi']*100:+.1f}%)"
+    return text
+
+
+def _track_record(top):
+    t=top.get('track_record')
+    if not record_line(top):return []
+    lines=['### 실제 성적표','','**'+record_line(top)+'**','같은 경기의 같은 선택은 한 번만 셌습니다. 배당은 조회 시점 값이며 실제 체결 손익이 아닙니다.','']
+    rows=[['전체',t['all']],['최근 30개',t['last30']],['승리팀',t['by_market']['moneyline']],['핸디캡',t['by_market']['spread']],['총점',t['by_market']['total']]]
+    lines+=table(['구분','승-패','승률','손익분기','참고 수익률'],[[k,f"{r['wins']}-{r['losses']}",pct(r['accuracy']),pct(r['break_even']),f"{r['roi']*100:+.1f}%" if r['roi'] is not None else '미계산'] for k,r in rows if r['wins']+r['losses']])
+    s=t['loss_sizes']
+    if s:lines+=['',f"미적중 {sum(s.values())}개 중 3점 이내 {s.get('close',0)}개, 10점 이상 크게 빗나간 경우 {s.get('far',0)}개입니다."]
+    return lines+['']
+
+
+def _learning(state):
+    if not state:return ['자동 학습: 이번 실행에서는 학습 상태를 만들지 못해 기존 계산을 그대로 썼습니다.']
+    labels={'PROMOTED':'새 모델 반영','KEPT_INCUMBENT':'기존 유지 (새 구간에서 개선이 확인되지 않음)','VETOED_BY_LIVE':'실전 성적이 나빠 되돌림','INSUFFICIENT':'자료 부족으로 기존 유지'}
+    lines=['### 매일 학습 결과',f"완료 경기 {state['games']:,}개로 팀별 공격력·수비력·홈 이점·연속 경기 영향을 다시 계산했습니다. 오래된 경기에서 고른 비중이 최근 경기에서도 오차를 줄일 때만 반영합니다."]
+    for key,label in (('margin','점수 차'),('total','총점')):
+        x=state[key];h=x.get('holdout');text=f"- {label}: {labels[x['state']]} · 새 모델 비중 {x['weight']*100:.0f}%"
+        if h:text+=f" · 검증 {h['n']}경기 평균 오차 {h['incumbent_mae']:.2f}점 → {h['new_mae']:.2f}점"
+        if x.get('live'):text+=f" · 실제 운영 {x['live']['n']}경기 {x['live']['incumbent_mae']:.2f}점 → {x['live']['new_mae']:.2f}점"
+        lines.append(text)
+    return lines+['예상 오차가 줄어도 시장 기준점을 이긴다는 뜻은 아닙니다.']
 
 
 def _pick_records(top):
@@ -225,7 +258,7 @@ def _research(audit):
     gate=audit.get('learning_gate',{})
     if gate.get('state')=='BLOCKED':lines.append('자동 학습·승격 보류: 경기 전에 이용 가능했음을 확인한 학습 자료가 아직 부족합니다. 단일 결과에 맞춰 가중치를 바꾸지 않습니다.')
     else:lines.append('자동 승격은 충분한 검증 자료와 기존 모델 대비 시간순 외부 검증을 통과해야 가능합니다.')
-    return lines+['']
+    return lines+['',*_learning(audit.get('ratings_learning')),'']
 
 
 def render_daily(target,now,rows,issues,audit,run_state=None,origin=None,picks=None,diagnostics=None):
@@ -237,7 +270,7 @@ def render_daily(target,now,rows,issues,audit,run_state=None,origin=None,picks=N
     lines.extend([f'오늘은 {len(rows)}경기를 살펴봤습니다. 이 가운데 아직 시작하지 않은 경기는 {pre}경기입니다.',
         '**직전 추천 성적:** '+top_score(top),
         '먼저 지난 추천을 채점하고, 오늘 경기를 하나씩 설명하겠습니다. 최종 선택은 보고서 맨 마지막에 모았습니다.','',
-        '## ② 전일 추천 픽 결과 및 피드백',*_previous(top),'## ③ 전 경기 분석'])
+        '## ② 전일 추천 픽 결과 및 피드백',*_track_record(top),*_previous(top),'## ③ 전 경기 분석'])
     for row in rows:lines+=_game(row)
     lines+=['## ④ 핵심 데이터 상세표','본문 판단에 사용한 수치를 보존했습니다. 실제 확인하지 못한 항목은 채우지 않았습니다.','']
     for row in rows:lines+=_data(row)
@@ -296,7 +329,7 @@ def to_html(markdown,title='SPORTON NBA 보고서'):
 
 def telegram_summary(target,now,rows,picks,top):
     lines=[f'SPORTON NBA · {target}',f'작성 {now.astimezone(KST):%H:%M} 한국시간 · {len(rows)}경기','',
-        '직전 추천: '+top_score(top),'',
+        '직전 추천: '+top_score(top),*filter(None,[record_line(top)]),'',
         '지난 추천 채점과 오늘 경기 설명은 첨부 보고서에 담았습니다.','',f'오늘의 최종 픽 {len(picks)}개']
     if not picks:lines.append('시작 전 경기나 분석 근거가 부족해 추천을 만들지 않았습니다.')
     for p in picks:

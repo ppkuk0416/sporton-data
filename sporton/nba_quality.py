@@ -123,7 +123,7 @@ def independent_review(row,evidence,now):
         'scope':'research quality only; no hit/profit guarantee'}
 
 
-def enrich(store,e,row,summary,fetch,now,persist=True):
+def enrich(store,e,row,summary,fetch,now,persist=True,learned=None):
     h,a=teams(e);season=e.get('season',{}).get('year') or (dt(e['date']).year+int(dt(e['date']).month>=7))
     source_ids=[]
     for side,t in [('home',h),('away',a)]:
@@ -154,8 +154,13 @@ def enrich(store,e,row,summary,fetch,now,persist=True):
         pace=(ea['metrics']['pace']+eh['metrics']['pace'])/2
         efficiency_scores=[round(pace*(ea['metrics']['ortg']+eh['metrics']['drtg'])/200,1),round(pace*(eh['metrics']['ortg']+ea['metrics']['drtg'])/200,1)]
         row['baseline_scores_away_home']=efficiency_scores;scores=efficiency_scores
+    from .nba_learning import blend,VERSION as LEARNED_VERSION
+    blended=None if row['already_started'] else blend(learned,scores,str(h['id']),str(a['id']),e['date'],bool(e['competitions'][0].get('neutralSite')))
+    if blended:
+        # Keep the un-blended incumbent so the learning loop always compares against the original.
+        row['incumbent_scores']=scores;row['baseline_scores_away_home']=scores=blended
     row.update(analysis_level='PARTIAL_ANALYSIS' if scores else 'INSUFFICIENT_DATA',recommendation_status='WATCH' if scores else 'NO_BET',
-        quarter_scores=None,half_scores=None,model_version='efficiency-possession-baseline-v1' if efficiency_scores else 'last5-opponent-average-v1',trained_model_used=False,
+        quarter_scores=None,half_scores=None,model_version=LEARNED_VERSION if blended else 'efficiency-possession-baseline-v1' if efficiency_scores else 'last5-opponent-average-v1',trained_model_used=False,
         data_quality={'recent5':bool(hf and af),'recent10':bool(hf and af and hf.get('last10') and af.get('last10')),'season':bool(hf and af and hf.get('season') and af.get('season')),
             'advanced_efficiency':bool(ea and eh and min(ea['n'],eh['n'])>=3),'confirmed_lineups':False,'source_publication_timing':False})
     if scores:row.update(predicted_margin=scores[1]-scores[0],predicted_total=sum(scores))
@@ -197,6 +202,7 @@ def save_predictions(store,rows,report_id,generated_at,conn=None,origin="manual"
             'scores':row['baseline_scores_away_home'],'away':row['away'],'home':row['home'],'model_version':row.get('model_version'),'feature_snapshot_id':row.get('feature_snapshot_id'),'market_snapshot_id':row.get('market_snapshot_id'),
             'review_id':'review:'+row['prediction_id'],'recommendation_status':row.get('recommendation_status','WATCH'),'market':row['market'],'selection_class':'SCHEDULED_OBSERVATION' if origin=='schedule' else 'MANUAL_OBSERVATION',
             'quarter_scores':row.get('quarter_scores'),'half_scores':row.get('half_scores'),'analysis_hash':digest(row)}
+        if row.get('incumbent_scores'):p['incumbent_scores']=row['incumbent_scores']
         store.append('forecast_components',row['prediction_id'],p,idempotent=True,conn=conn)
 
 

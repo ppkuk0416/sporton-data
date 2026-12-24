@@ -10,6 +10,9 @@ from sporton.storage import Store
 @pytest.fixture
 def store(tmp_path,monkeypatch):
     monkeypatch.setattr('sporton.collection.collect_due',lambda *a,**kw:[{'status':'TEST/FIXTURE external collection disabled'}])
+    def offline(url):raise ValueError('TEST/FIXTURE network disabled')
+    monkeypatch.setattr('sporton.nba_learning._get',offline)
+    monkeypatch.setattr('sporton.nba_learning.sync_results',lambda *a,**kw:0)
     monkeypatch.setenv('SPORTON_HOME',str(tmp_path))
     monkeypatch.setenv('SPORTON_DATABASE_URL',f'sqlite:///{tmp_path}/test.db')
     return Store()
