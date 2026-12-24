@@ -143,6 +143,15 @@ def describe(e,summary,now):
         'baseline_version':'last5-opponent-average-v1','probability':None}
 
 
+def refresh_learning(store,now):
+    """A learning failure must never cost the daily report: fall back to the incumbent and record why."""
+    from . import nba_learning
+    try:return nba_learning.refresh(store,now)
+    except Exception as exc:
+        store.append('data_quality_logs',str(uuid4()),{'state':'LEARNING_REFRESH_FAILED','error':type(exc).__name__,'at':utcnow().isoformat()})
+        return None
+
+
 def collect(store,target,now):
     from .nba_quality import official_games,match_schedule,regular,enrich,teams,code
     events={};issues=[];official=[];available=False
@@ -176,6 +185,7 @@ def collect(store,target,now):
         except ValueError:issues.append('ESPN schedule SOURCE_UNAVAILABLE: '+str(d))
     if not events and official:raise ValueError('Official games exist but fallback schedule returned none; schedule conflict')
     if not events and any('ESPN schedule' in i for i in issues):raise ValueError('NBA schedule could not be verified')
+    learned=refresh_learning(store,now) if events else None
     def detail(e):
         issue=None
         try:summary=fetch(store,ESPN+'summary?event='+e['id'])
@@ -200,7 +210,7 @@ def collect(store,target,now):
             team,line=code(match[1]),float(match[2])
             if team==code(h['team'].get('abbreviation','')):r['market']['home_line']=line
             elif team==code(a['team'].get('abbreviation','')):r['market']['home_line']=-line
-        r=enrich(store,e,r,summary,fetch,now)
+        r=enrich(store,e,r,summary,fetch,now,learned=learned)
         return r,issue
     rows=[]
     with ThreadPoolExecutor(max_workers=4) as pool:
@@ -227,6 +237,8 @@ def prior_audit(store,now,target=None):
     audit['game_reference_report_id']=max(candidates,key=lambda r:r['created_at'])['id'] if candidates else None
     from .nba_quality import learning_cycle
     audit['learning_gate']=learning_cycle(store,now)
+    states=[r['payload'] for r in store.rows('training_runs') if r['payload'].get('kind')=='NBA_RATINGS_STATE']
+    audit['ratings_learning']={k:v for k,v in states[-1].items() if k not in ('teams','coefficients','last_played')} if states else None
     research=[r['payload'] for r in store.rows('training_runs') if r['payload'].get('kind')=='NBA_RETROSPECTIVE_COMPARISON']
     reference=Path(__file__).resolve().parents[1]/'docs/validation/nba-three-season-research.json'
     comparison=research[-1] if research else json.loads(reference.read_text()) if reference.exists() else None

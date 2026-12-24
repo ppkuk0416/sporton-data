@@ -172,13 +172,16 @@ def _feedback(p,result,summary,source_row):
                 facts.append(f"{name(p[side])} 실제 eFG {m['efg_pct']*100:.1f}%, TOV {m['tov_pct']*100:.1f}% (포제션 추정 기반)")
     total_error=(ap+hp)-(a+h);margin_error=(hp-ap)-(h-a)
     next_check='총점 오차가 커서 포제션·3점 시도와 성공·자유투를 먼저 대조' if abs(total_error)>abs(margin_error) else '득점 차 오차가 커서 양 팀 대체 선수 출전시간·턴오버·리바운드를 먼저 대조'
-    return {'facts':facts,'judgement':'예측 오차는 확인됐으나 부상·로테이션 등의 인과 원인은 아직 미확인',
+    from .nba_learning import explain,explain_text
+    analysis=explain(p,result,summary) if summary else None
+    return {'facts':facts,'analysis':analysis,'analysis_text':explain_text(analysis),'judgement':'예측 오차는 확인됐으나 부상·로테이션 등의 인과 원인은 아직 미확인',
         'hypothesis':next_check+'할 필요가 있다는 가설','next_check':next_check+'. 한 경기만으로 가중치를 변경하지 않음.',
         'expected_scores':[a,h],'actual_scores':[ap,hp],'margin_error':margin_error,'total_error':total_error,
         'process_warning':'적중 여부와 별개로 예상 과정 점검 필요' if max(abs(total_error),abs(margin_error))>10 else '적중했어도 한 경기로 분석 방법의 우수성을 확정하지 않음'}
 
 
 def audit_top_picks(store,fetch,now,target):
+    from .nba_learning import track_record
     restored=recover_legacy_picks(store)
     saved=[r['payload'] for r in store.rows('market_selections') if r['payload'].get('kind')=='daily_top_pick']
     evaluated=[];excluded=[];summaries={};conditions=[r['payload'] for r in store.rows('market_selections') if r['payload'].get('kind')=='daily_pick_condition_evidence']
@@ -245,7 +248,7 @@ def audit_top_picks(store,fetch,now,target):
     previous=sorted([r for r in prior if r['pick']['report_id']==previous_id],key=lambda r:r['pick']['rank'])
     return {'previous':previous,'previous_report_id':previous_id,'groups':groups,'excluded':excluded,
         'all_win':bool(previous) and all(r['status']=='W' for r in previous),'previous_count':len(previous),
-        'records':evaluated,'legacy_recovered':restored,'legacy_note':'이전 TOP은 불변 원본·선택·시각·전달 기록이 확인될 때만 복구하며 확인 불가 성적은 합산하지 않음.'}
+        'records':evaluated,'track_record':track_record(evaluated),'legacy_recovered':restored,'legacy_note':'이전 TOP은 불변 원본·선택·시각·전달 기록이 확인될 때만 복구하며 확인 불가 성적은 합산하지 않음.'}
 
 
 def _legacy_item(original,candidate,rank):
